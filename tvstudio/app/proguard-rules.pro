@@ -1,0 +1,11 @@
+-keepattributes *Annotation*, InnerClasses, Signature
+-keep,includedescriptorclasses class com.funproject.tvstudio.**$$serializer { *; }
+-keepclassmembers class com.funproject.tvstudio.** { *** Companion; }
+-keepclasseswithmembers class com.funproject.tvstudio.** { kotlinx.serialization.KSerializer serializer(...); }
+-dontwarn org.bouncycastle.**
+-dontwarn org.eclipse.paho.**
+-keep class org.eclipse.paho.client.mqttv3.** { *; }
+-dontwarn okhttp3.internal.platform.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn javax.naming.**
