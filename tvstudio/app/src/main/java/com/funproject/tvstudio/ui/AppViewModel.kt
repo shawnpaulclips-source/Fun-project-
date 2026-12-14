@@ -9,6 +9,10 @@ import com.funproject.tvstudio.TvStudioApp
 import com.funproject.tvstudio.capability.Availability
 import com.funproject.tvstudio.capability.ResolvedTweak
 import com.funproject.tvstudio.capability.ValueSpec
+import com.funproject.tvstudio.boost.BoostStatus
+import com.funproject.tvstudio.boost.TvBooster
+import com.funproject.tvstudio.calls.CallGuard
+import com.funproject.tvstudio.calls.CallSettings
 import com.funproject.tvstudio.capture.Capture
 import com.funproject.tvstudio.control.DeviceController
 import com.funproject.tvstudio.control.LinkState
@@ -33,6 +37,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.UUID
 
@@ -49,11 +54,47 @@ data class TweakRow(
 
 data class Toast(val id: Long = System.nanoTime(), val text: String, val error: Boolean = false)
 
+/** Volume Boost card state for the selected TV. */
+data class BoostUi(
+    val percent: Int = 150,
+    val on: Boolean = false,
+    val busy: Boolean = false,
+    val stage: String? = null,
+    val status: BoostStatus? = null,
+    val error: String? = null,
+)
+
+/** Turns transport exceptions into something a person can act on. */
+fun friendly(e: Throwable): String {
+    var t: Throwable? = e
+    while (t != null) {
+        when (t) {
+            is UnsupportedOp -> return t.message ?: "Not supported"
+            is java.net.UnknownHostException -> return "That address doesn't exist on this network."
+            is java.net.NoRouteToHostException -> return "No route to the TV. Make sure the phone is on Wi-Fi, not mobile data."
+            is java.net.ConnectException -> return "Can't reach the TV. Check it's switched on and on the same Wi-Fi."
+            is java.net.SocketTimeoutException -> return "The TV didn't answer in time. It may be asleep."
+            is javax.net.ssl.SSLPeerUnverifiedException, is javax.net.ssl.SSLHandshakeException ->
+                return "The TV's security certificate changed. Forget the device and pair it again."
+        }
+        t = t.cause
+    }
+    val m = e.message ?: return "Something went wrong (${e.javaClass.simpleName})"
+    return when {
+        m.contains("ECONNREFUSED") || m.contains("Connection refused") -> "The TV refused the connection. Its remote-control setting may be off."
+        m.contains("timeout", true) || m.contains("timed out", true) -> "The TV didn't answer in time. It may be asleep."
+        m.contains("EHOSTUNREACH") || m.contains("ENETUNREACH") -> "No route to the TV. Make sure the phone is on Wi-Fi."
+        else -> m
+    }
+}
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val tv = TvStudioApp.of(app)
     val hub = tv.hub
     val caps = tv.caps
     private val installer = AppInstaller(app, hub)
+    val booster = TvBooster(app, hub)
+    private val boostLock = kotlinx.coroutines.sync.Mutex()
     private val prefs = app.getSharedPreferences("ui", Context.MODE_PRIVATE)
 
     val devices: StateFlow<List<DeviceRecord>> = tv.devices.devices
@@ -105,7 +146,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val capture = Capture.state
 
+    private val _boost = MutableStateFlow(BoostUi())
+    val boost = _boost.asStateFlow()
+
+    private val _calls = MutableStateFlow(CallGuard.settings(app))
+    val calls = _calls.asStateFlow()
+    val callState = CallGuard.state
+
     init {
+        CallGuard.sync(app)
         viewModelScope.launch {
             selected.collect { d -> if (d != null) { loadStudio(); } }
         }
@@ -121,8 +170,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun act(label: String? = null, block: suspend () -> Unit) = viewModelScope.launch {
         try { block(); label?.let { toast(it) } }
-        catch (e: UnsupportedOp) { toast(e.message ?: "Not supported", true) }
-        catch (e: Exception) { toast(e.message ?: e.javaClass.simpleName, true) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { toast(friendly(e), true) }
     }
 
     // ---------------- devices ----------------
@@ -139,7 +188,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         scanJob = viewModelScope.launch {
             try {
                 kotlinx.coroutines.withTimeoutOrNull(25_000) { tv.discovery.scan().collect { _scan.value = it } }
-            } catch (e: Exception) { toast("Scan failed: ${e.message}", true) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: Exception) { toast("Scan failed: ${friendly(e)}", true) }
             finally { _scanning.value = false }
         }
     }
@@ -176,7 +226,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 c.connect()
                 if (c.state.value == LinkState.Connected) learnFromInfo(d, c)
             } catch (e: Exception) {
-                if (c.state.value !is LinkState.NeedsPairing) toast("${d.name}: ${e.message ?: "connection failed"}", true)
+                if (c.state.value !is LinkState.NeedsPairing) toast("${d.name}: ${friendly(e)}", true)
             }
         }
         d.linkedAudioId?.let { id -> devices.value.firstOrNull { it.id == id } }?.let { a ->
@@ -260,7 +310,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ?: hub.all(d).firstOrNull { it.supportsApps && it.state.value == LinkState.Connected }
                 ?: throw UnsupportedOp("Connect ${d.name} to list its apps")
             _apps.value = c.apps()
-        } catch (e: Exception) { _apps.value = emptyList(); toast(e.message ?: "Couldn't list apps", true) }
+        } catch (e: Exception) { _apps.value = emptyList(); toast(friendly(e), true) }
         finally { _appsBusy.value = false }
     }
 
@@ -289,6 +339,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadStudio() = viewModelScope.launch {
         val d = selected.value ?: run { _rows.value = emptyList(); return@launch }
+        refreshBoost(d)
         val showExperimental = _experimental.value
         val list = ArrayList<TweakRow>()
         val audio = linkedAudio(d)
@@ -331,8 +382,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val back = if (row.tweak.variant?.readBack == true) runCatching { hub.readTweak(dev, row.tweak) }.getOrNull() else null
             patch(row.tweak.def.id) { it.copy(value = back ?: value, busy = false) }
         } catch (e: Exception) {
-            patch(row.tweak.def.id) { it.copy(busy = false, error = e.message ?: "Failed") }
-            toast("${row.tweak.def.label}: ${e.message}", true)
+            patch(row.tweak.def.id) { it.copy(busy = false, error = friendly(e)) }
+            toast("${row.tweak.def.label}: ${friendly(e)}", true)
         }
     }
 
@@ -340,6 +391,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val dev = devices.value.firstOrNull { it.id == row.deviceId } ?: return@act
         hub.runFallback(dev, row.tweak)
     }
+
+    // ---------------- volume boost ----------------
+
+    private fun boostPrefs() = getApplication<Application>().getSharedPreferences("boost", Context.MODE_PRIVATE)
+
+    private fun refreshBoost(d: DeviceRecord) {
+        val percent = boostPrefs().getInt("pct:${d.id}", 150)
+        _boost.value = BoostUi(percent = percent, on = boostPrefs().getBoolean("on:${d.id}", false))
+        if (!booster.platformCanBoost(d) || hub.all(d).none { it.driverId == "adb" && it.state.value == LinkState.Connected }) return
+        viewModelScope.launch {
+            boostLock.withLock {
+                val st = runCatching { booster.status(d) }.getOrNull()
+                if (selected.value?.id == d.id) _boost.update { it.copy(status = st, on = st?.on ?: false) }
+            }
+        }
+    }
+
+    fun canBoost(d: DeviceRecord) = booster.platformCanBoost(d)
+    fun boostAdbEnabled(d: DeviceRecord) = booster.adbEnabled(d)
+    fun enableAdb(d: DeviceRecord) = toggleDriver(d, "adb", true)
+
+    fun saveBoostPercent(percent: Int) {
+        val d = selected.value ?: return
+        boostPrefs().edit().putInt("pct:${d.id}", percent).apply()
+        _boost.update { it.copy(percent = percent) }
+    }
+
+    /** Apply [percent] (100–200) and on/off to the selected TV. */
+    fun setBoost(percent: Int, on: Boolean) = viewModelScope.launch {
+        val d = selected.value ?: return@launch
+        boostPrefs().edit().putInt("pct:${d.id}", percent).putBoolean("on:${d.id}", on).apply()
+        _boost.update { it.copy(percent = percent, on = on, busy = true, error = null, stage = null) }
+        try {
+            boostLock.withLock {
+                val st = if (on && percent > 100) booster.set(d, percent) { stage -> _boost.update { it.copy(stage = stage) } } else booster.off(d)
+                _boost.update { it.copy(status = st, busy = false, stage = null, on = st.on) }
+                if (on && !st.effective) toast("Boost is on but the TV hasn't routed any audio through it yet. Start playing something.")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) {
+            _boost.update { it.copy(busy = false, stage = null, error = friendly(e), on = false) }
+        }
+    }
+
+    // ---------------- calls ----------------
+
+    fun setCalls(s: CallSettings) { _calls.value = s; CallGuard.save(getApplication(), s) }
+    fun testCalls() = CallGuard.test(getApplication())
 
     // ---------------- capture ----------------
 

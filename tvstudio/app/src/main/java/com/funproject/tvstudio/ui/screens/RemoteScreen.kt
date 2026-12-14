@@ -1,10 +1,19 @@
 package com.funproject.tvstudio.ui.screens
 
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
@@ -109,7 +118,13 @@ fun RemoteScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
                     Text(linkText(link), style = Type.body, maxLines = 1)
                 }
             }
-            if (link !is LinkState.Connected && link != LinkState.Connecting) PressButton("Connect", primary = true) { vm.connect(dev) }
+            AnimatedContent(link, label = "conn", transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, contentKey = { it::class }) { l ->
+                when (l) {
+                    LinkState.Connected -> Spacer(Modifier.width(1.dp))
+                    LinkState.Connecting -> androidx.compose.material3.CircularProgressIndicator(Modifier.padding(10.dp).size(24.dp), color = Palette.Ember, strokeWidth = 2.5.dp)
+                    else -> PressButton(if (l is LinkState.Failed) "Retry" else "Connect", primary = true) { vm.connect(dev) }
+                }
+            }
         }
         Spacer(Modifier.height(22.dp))
 
@@ -147,8 +162,8 @@ fun RemoteScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         row.forEach { n ->
                             when (n) {
-                                -1 -> PressButton("Ch +", modifier = Modifier.width(84.dp)) { vm.key(RemoteKey.CH_UP) }
-                                -2 -> PressButton("Ch −", modifier = Modifier.width(84.dp)) { vm.key(RemoteKey.CH_DOWN) }
+                                -1 -> PressButton("Ch +", modifier = Modifier.width(84.dp), repeat = true) { vm.key(RemoteKey.CH_UP) }
+                                -2 -> PressButton("Ch −", modifier = Modifier.width(84.dp), repeat = true) { vm.key(RemoteKey.CH_DOWN) }
                                 else -> PressButton("$n", modifier = Modifier.width(84.dp)) { vm.key(RemoteKey.valueOf("NUM_$n")) }
                             }
                         }
@@ -173,19 +188,19 @@ fun RemoteScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    KeyButton(Icons.AutoMirrored.Rounded.VolumeDown, "Down", size = 52.dp) { vm.key(RemoteKey.VOL_DOWN) }
+                    KeyButton(Icons.AutoMirrored.Rounded.VolumeDown, "Down", size = 52.dp, repeat = true) { vm.key(RemoteKey.VOL_DOWN) }
                     KeyButton(Icons.AutoMirrored.Rounded.VolumeOff, if (v?.muted == true) "Muted" else "Mute", size = 52.dp, accent = v?.muted == true) { vm.key(RemoteKey.MUTE) }
-                    KeyButton(Icons.AutoMirrored.Rounded.VolumeUp, "Up", size = 52.dp) { vm.key(RemoteKey.VOL_UP) }
+                    KeyButton(Icons.AutoMirrored.Rounded.VolumeUp, "Up", size = 52.dp, repeat = true) { vm.key(RemoteKey.VOL_UP) }
                 }
             }
         }
 
         SectionLabel("Playback")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            KeyButton(Icons.Rounded.FastRewind, "Rewind", size = 50.dp) { vm.key(RemoteKey.REWIND) }
+            KeyButton(Icons.Rounded.FastRewind, "Rewind", size = 50.dp, repeat = true) { vm.key(RemoteKey.REWIND) }
             KeyButton(Icons.Rounded.PlayArrow, "Play/Pause", size = 50.dp) { vm.key(RemoteKey.PLAY_PAUSE) }
             KeyButton(Icons.Rounded.Stop, "Stop", size = 50.dp) { vm.key(RemoteKey.STOP) }
-            KeyButton(Icons.Rounded.FastForward, "Forward", size = 50.dp) { vm.key(RemoteKey.FAST_FORWARD) }
+            KeyButton(Icons.Rounded.FastForward, "Forward", size = 50.dp, repeat = true) { vm.key(RemoteKey.FAST_FORWARD) }
         }
 
         SectionLabel("Shortcuts")
@@ -211,7 +226,15 @@ private fun DPad(modifier: Modifier, onKey: (RemoteKey) -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     val glow by animateFloatAsState(if (pressed != null) 1f else 0f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), label = "glow")
     val haptic = LocalHapticFeedback.current
-    Box(modifier.aspectRatio(1f), contentAlignment = Alignment.Center) {
+    Box(
+        modifier.aspectRatio(1f).semantics(mergeDescendants = true) {
+            contentDescription = "Direction pad. Use actions for up, down, left, right and OK."
+            customActions = listOf(
+                RemoteKey.UP to "Up", RemoteKey.DOWN to "Down", RemoteKey.LEFT to "Left", RemoteKey.RIGHT to "Right", RemoteKey.OK to "OK",
+            ).map { (k, n) -> CustomAccessibilityAction(n) { onKey(k); true } }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
         Canvas(
             Modifier
                 .fillMaxSize()
@@ -236,7 +259,14 @@ private fun DPad(modifier: Modifier, onKey: (RemoteKey) -> Unit) {
                             pressed = k; tick++
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onKey(k)
-                            tryAwaitRelease()
+                            kotlinx.coroutines.coroutineScope {
+                                val held = if (k == RemoteKey.OK) null else launch {
+                                    delay(450)
+                                    while (true) { onKey(k); delay(140) }
+                                }
+                                tryAwaitRelease()
+                                held?.cancel()
+                            }
                             pressed = null
                         }
                     )

@@ -5,6 +5,26 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+/** Ships the TV-side Volume Boost companion inside the phone app as assets/booster.apk. */
+abstract class BundleBooster : DefaultTask() {
+    @get:InputFile abstract val apk: RegularFileProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction fun run() {
+        val out = outputDir.get().asFile.apply { mkdirs() }
+        apk.get().asFile.copyTo(File(out, "booster.apk"), overwrite = true)
+    }
+}
+
+val bundleBooster = tasks.register<BundleBooster>("bundleBooster") {
+    dependsOn(":booster:assembleRelease")
+    apk.set(project(":booster").layout.buildDirectory.file("outputs/apk/release/booster-release.apk"))
+}
+
+androidComponents {
+    onVariants { v -> v.sources.assets?.addGeneratedSourceDirectory(bundleBooster, BundleBooster::outputDir) }
+}
+
 android {
     namespace = "com.funproject.tvstudio"
     compileSdk = 35

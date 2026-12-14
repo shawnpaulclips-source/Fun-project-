@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "TvStudio"
 include(":app")
+include(":booster")

@@ -101,6 +101,12 @@ fun DevicesScreen(vm: AppViewModel) {
     var sheetFor by remember { mutableStateOf<DeviceRecord?>(null) }
     var manual by remember { mutableStateOf(false) }
 
+    // First launch with nothing saved: start looking straight away instead of making them find the button.
+    var autoScanned by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (!autoScanned && devices.isEmpty() && !scanning) { autoScanned = true; vm.scan() }
+    }
+
     val known = devices.map { it.host to it.platform }.toSet()
     val fresh = scan.filter { (it.host to it.platform) !in known }
 
@@ -117,7 +123,7 @@ fun DevicesScreen(vm: AppViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text(if (scanning) "Listening…" else "Find devices", style = Type.title)
                         Text(
-                            if (scanning) "SSDP, mDNS and a port sweep of your /24. ${scan.size} found so far."
+                            if (scanning) "Checking every device on your Wi-Fi. Make sure the TV is switched on. ${if (scan.isEmpty()) "Nothing yet." else "${scan.size} found so far."}"
                             else "Phone and TV need to be on the same Wi-Fi.",
                             style = Type.body,
                         )
@@ -139,7 +145,7 @@ fun DevicesScreen(vm: AppViewModel) {
 
         item { SectionLabel("Saved") }
         if (devices.isEmpty()) {
-            item { Text("Nothing saved yet. Scan, or add a device by IP.", style = Type.body, modifier = Modifier.padding(vertical = 8.dp)) }
+            item { Text(if (scanning) "Tap anything found above to save it. Taking long? Add the TV by its IP address, shown in its network settings." else "Nothing saved yet. Scan again, or add a device by IP.", style = Type.body, modifier = Modifier.padding(vertical = 8.dp)) }
         }
         items(devices, key = { it.id }) { d ->
             DeviceRow(vm, d, d.id == selected?.id, onSettings = { sheetFor = d })

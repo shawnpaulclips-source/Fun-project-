@@ -87,12 +87,14 @@ fun PressButton(
     primary: Boolean = false,
     enabled: Boolean = true,
     danger: Boolean = false,
+    repeat: Boolean = false,
     onClick: () -> Unit,
 ) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val focused by src.collectIsFocusedAsState()
     val haptic = LocalHapticFeedback.current
+    val fire = holdToRepeat(repeat && enabled, pressed, onClick)
     val scale by animateFloatAsState(if (pressed) 0.95f else 1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), label = "press")
     val bg by animateColorAsState(
         when {
@@ -110,7 +112,7 @@ fun PressButton(
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
             .border(BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Palette.Ember else if (primary) Color.Transparent else Palette.Line), RoundedCornerShape(14.dp))
-            .clickable(src, null, enabled = enabled, role = Role.Button) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
+            .clickable(src, null, enabled = enabled, role = Role.Button) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); fire() }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -123,13 +125,32 @@ fun PressButton(
     }
 }
 
+/**
+ * Holding a repeat key fires [onClick] after 450 ms and then every 140 ms, like a real remote.
+ * Returns the click handler: a plain tap still fires once, and the release after a hold doesn't add an extra step.
+ */
+@Composable
+fun holdToRepeat(enabled: Boolean, pressed: Boolean, onClick: () -> Unit): () -> Unit {
+    val latest by androidx.compose.runtime.rememberUpdatedState(onClick)
+    val repeated = remember { booleanArrayOf(false) }
+    androidx.compose.runtime.LaunchedEffect(pressed, enabled) {
+        if (!enabled || !pressed) return@LaunchedEffect
+        repeated[0] = false
+        kotlinx.coroutines.delay(450)
+        repeated[0] = true
+        while (true) { latest(); kotlinx.coroutines.delay(140) }
+    }
+    return { if (repeated[0]) repeated[0] = false else latest() }
+}
+
 /** Round icon key for the remote: springs on press, glows on focus. */
 @Composable
-fun KeyButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, size: Dp = 56.dp, accent: Boolean = false, onClick: () -> Unit) {
+fun KeyButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, size: Dp = 56.dp, accent: Boolean = false, repeat: Boolean = false, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val focused by src.collectIsFocusedAsState()
     val haptic = LocalHapticFeedback.current
+    val fire = holdToRepeat(repeat, pressed, onClick)
     val scale by animateFloatAsState(if (pressed) 0.88f else 1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow), label = "k")
     val bg by animateColorAsState(if (pressed) (if (accent) Palette.EmberDeep else Palette.Lift) else (if (accent) Palette.Ember else Palette.Raised), tween(120), label = "kbg")
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -140,7 +161,7 @@ fun KeyButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, s
                 .clip(CircleShape)
                 .background(bg)
                 .border(BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Palette.Ember else Palette.Line), CircleShape)
-                .clickable(src, null, role = Role.Button) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onClick() },
+                .clickable(src, null, role = Role.Button) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); fire() },
             contentAlignment = Alignment.Center,
         ) { Icon(icon, label, tint = if (accent) Palette.Ink else Palette.Cream, modifier = Modifier.size(size * 0.4f)) }
         Spacer(Modifier.height(6.dp))
@@ -193,6 +214,8 @@ fun TrackSlider(
     enabled: Boolean = true,
     unknown: Boolean = false,
     format: (Float) -> String = { if (step >= 1f) it.roundToInt().toString() else "%.1f".format(it) },
+    showReadout: Boolean = true,
+    onPreview: ((Float) -> Unit)? = null,
     onCommit: (Float) -> Unit,
 ) {
     var dragging by remember { mutableStateOf(false) }
@@ -208,13 +231,17 @@ fun TrackSlider(
         return s.coerceIn(min, max)
     }
 
+    val preview by androidx.compose.runtime.rememberUpdatedState(onPreview)
+    androidx.compose.runtime.LaunchedEffect(shown, dragging) { if (dragging) preview?.invoke(shown) }
     Column(modifier) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(if (unknown && !dragging) "—" else format(shown), style = Type.monoBig.copy(color = if (enabled && !(unknown && !dragging)) Palette.Cream else Palette.Faint))
-            Spacer(Modifier.weight(1f))
-            Text("${format(min)} – ${format(max)}", style = Type.caption)
+        if (showReadout) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(if (unknown && !dragging) "—" else format(shown), style = Type.monoBig.copy(color = if (enabled && !(unknown && !dragging)) Palette.Cream else Palette.Faint))
+                Spacer(Modifier.weight(1f))
+                Text("${format(min)} – ${format(max)}", style = Type.caption)
+            }
+            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.height(8.dp))
         Box(
             Modifier
                 .fillMaxWidth()

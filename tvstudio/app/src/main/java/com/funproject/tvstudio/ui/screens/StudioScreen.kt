@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -106,18 +105,8 @@ fun StudioScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
             Tabs(tab) { tab = it }
             Spacer(Modifier.height(10.dp))
             LoadingBar(busy)
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(role = Role.Switch) { vm.setExperimental(!experimental) }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Science, null, tint = if (experimental) Palette.Amber else Palette.Faint)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Experimental controls", style = Type.label)
-                    Text("Unverified and disputed mechanisms. They may do nothing or change the wrong setting.", style = Type.body)
-                }
-                Toggle(experimental) { vm.setExperimental(it) }
-            }
+            Spacer(Modifier.height(8.dp))
+            ConnectBanner(vm, d!!)
         }
 
         AnimatedContent(
@@ -134,7 +123,12 @@ fun StudioScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
             val menuOnly = mine.filter { it.tweak.availability == Availability.FALLBACK_ONLY }
             val gone = mine.filter { it.tweak.availability == Availability.UNSUPPORTED }
             var showGone by remember { mutableStateOf(false) }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 120.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 4.dp, 20.dp, 120.dp)) {
+                if (group == "sound") {
+                    item(key = "boost") { BoostCard(vm, d!!); Spacer(Modifier.height(10.dp)) }
+                    item(key = "calls") { CallsCard(vm, d!!); Spacer(Modifier.height(18.dp)) }
+                    if (active.isNotEmpty()) item(key = "tv-sound") { SectionLabel("${d!!.name} sound settings") }
+                }
                 if (active.isEmpty()) item {
                     Text("Nothing in this group can be reached on ${d!!.name}${if (!experimental) " without experimental controls" else ""}.", style = Type.body, modifier = Modifier.padding(vertical = 12.dp))
                 }
@@ -172,6 +166,7 @@ fun StudioScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
                         }
                     }
                 }
+                item(key = "exp") { Spacer(Modifier.height(12.dp)); ExperimentalFooter(experimental) { vm.setExperimental(it) } }
             }
         }
     }
@@ -248,7 +243,7 @@ private fun TweakCard(vm: AppViewModel, r: TweakRow, routed: Boolean) {
                         modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { vm.runFallback(r) }.padding(8.dp))
                     Spacer(Modifier.width(4.dp))
                 }
-                if (v != null && live) StatusBadge(v.status)
+                if (t.availability == Availability.EXPERIMENTAL && v != null) StatusBadge(v.status)
             }
             if (t.def.hint.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))

@@ -93,6 +93,38 @@ network control, but the app can jump to the right settings screen (a key sequen
 | vrr | UI-only everywhere | Menu |
 | picture_reset | Only calibration resets exist (LG), and those are destructive | Menu |
 
+## Volume boost and call handling (app features outside the 50 tweaks)
+
+**Volume boost, 100–200%.** It needs software on the TV's own audio path, so it only exists on
+TVs that run Android underneath: Google TV, Android TV, Fire TV, TCL, Sony and Philips Android
+models. The phone installs a small companion app (`tvstudio/booster`, bundled into the phone APK as
+`assets/booster.apk`) over network debugging. The phone drives it with
+`am start-foreground-service` and reads its replies from logcat. The companion holds a
+`LoudnessEnhancer`, which applies gain through a built-in limiter, on two paths:
+
+- Session 0, the global output mix.
+- Every session a player announces with `ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION`.
+
+200% means +10 dB, roughly double the perceived loudness. 150% is about +5.8 dB.
+
+| Limit | What it means |
+|---|---|
+| Closed platforms | Samsung, LG, Roku, Hisense VIDAA, Vizio and Panasonic give third-party apps no access to their audio path, so the boost can't run there. The UI says so instead of faking it. |
+| Passthrough | Dolby or DTS sent as a bitstream to a soundbar bypasses Android's mixer. Setting the TV's digital output to PCM brings it back into range. |
+| Global mix | Some vendor builds refuse session-0 effects. Then only apps that announce their sessions get louder, and the status line says which case applies. |
+
+**During calls.** The phone notices calls without the phone permission:
+
+- Android 12 and later use the audio-mode listener. Ringing, cellular calls and VoIP calls all change the audio mode.
+- Android 10 and 11 use the call-state listener, which needs no permission there, plus a 2 s audio-mode poll that catches VoIP calls.
+
+When a call starts, the app mutes, lowers or pauses the selected TV, or its linked soundbar if
+volume is routed there. It restores the previous state 1.5 s after the call ends, so brief
+ring-to-answer flaps don't bounce the volume. It runs as a `connectedDevice` foreground service
+and restarts after a reboot.
+
+Neither feature has been run on hardware yet.
+
 ## Risks
 
 - **Firmware drift.** webOS 26 already refuses `soundOutput` through `setSystemSettings`.
