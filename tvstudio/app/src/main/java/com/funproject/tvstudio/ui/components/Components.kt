@@ -191,6 +191,7 @@ fun TrackSlider(
     step: Float,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    unknown: Boolean = false,
     format: (Float) -> String = { if (step >= 1f) it.roundToInt().toString() else "%.1f".format(it) },
     onCommit: (Float) -> Unit,
 ) {
@@ -209,7 +210,7 @@ fun TrackSlider(
 
     Column(modifier) {
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(format(shown), style = Type.monoBig.copy(color = if (enabled) Palette.Cream else Palette.Faint))
+            Text(if (unknown && !dragging) "—" else format(shown), style = Type.monoBig.copy(color = if (enabled && !(unknown && !dragging)) Palette.Cream else Palette.Faint))
             Spacer(Modifier.weight(1f))
             Text("${format(min)} – ${format(max)}", style = Type.caption)
         }
@@ -254,6 +255,7 @@ fun TrackSlider(
                         Offset(0f, y), Size(animFrac * size.width, h), CornerRadius(h / 2)
                     )
                 }
+                if (unknown && !dragging) return@Canvas
                 val r = if (dragging) 13.dp.toPx() else 10.dp.toPx()
                 drawCircle(Palette.Cream, r, Offset(animFrac * size.width, size.height / 2))
                 drawCircle(if (enabled) Palette.Ember else Palette.Faint, r * 0.45f, Offset(animFrac * size.width, size.height / 2))

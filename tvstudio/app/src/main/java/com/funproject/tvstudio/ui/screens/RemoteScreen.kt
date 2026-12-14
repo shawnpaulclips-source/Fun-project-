@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,6 +54,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
@@ -85,6 +89,7 @@ fun RemoteScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
     val target by vm.volumeTarget.collectAsState()
     val devices by vm.devices.collectAsState()
     var pad by remember { mutableStateOf(false) }
+    var typing by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
 
     val dev = d
@@ -123,6 +128,17 @@ fun RemoteScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
             KeyButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back") { vm.key(RemoteKey.BACK) }
             KeyButton(Icons.Rounded.Menu, "Menu") { vm.key(RemoteKey.MENU) }
             KeyButton(Icons.Rounded.Dialpad, if (pad) "Hide" else "Numbers") { pad = !pad }
+            KeyButton(Icons.Rounded.Keyboard, if (typing) "Done" else "Type") { typing = !typing }
+        }
+
+        AnimatedVisibility(typing, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Field("Text for the TV's search box", text, modifier = Modifier.weight(1f).focusRequester(focus)) { text = it }
+                Spacer(Modifier.width(8.dp))
+                PressButton("", icon = Icons.AutoMirrored.Rounded.Send, primary = true, enabled = text.isNotBlank()) { vm.text(text); text = "" }
+            }
         }
 
         AnimatedVisibility(pad, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
@@ -185,12 +201,6 @@ fun RemoteScreen(vm: AppViewModel, onGoDevices: () -> Unit) {
             }
         }
 
-        SectionLabel("Type on the TV")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Field("Search text", text, modifier = Modifier.weight(1f)) { text = it }
-            Spacer(Modifier.width(8.dp))
-            PressButton("", icon = Icons.AutoMirrored.Rounded.Send, primary = true, enabled = text.isNotBlank()) { vm.text(text); text = "" }
-        }
     }
 }
 

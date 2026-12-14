@@ -1,0 +1,74 @@
+name: TV Studio (Android)
+
+# Builds and tests the TV Studio app, from a phone:
+#   - Every push touching tvstudio/ or the capability generator builds a debug APK,
+#     runs the unit + render tests, and uploads the APK and screenshots as artifacts
+#     (Actions tab -> the run -> Artifacts).
+#   - Publishing a GitHub release whose tag starts with "tvstudio-" attaches the
+#     signed-with-debug-key release APK to that release for direct download.
+
+on:
+  push:
+    paths:
+      - "tvstudio/**"
+      - "tools/capabilities/**"
+      - ".github/workflows/tvstudio.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'tvstudio-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: tvstudio
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Capability matrix is up to date
+        working-directory: .
+        run: |
+          python3 tools/capabilities/build.py
+          git diff --exit-code -- tvstudio/app/src/main/assets/capabilities.json \
+            || { echo "capabilities.json is stale: run python3 tools/capabilities/build.py and commit"; exit 1; }
+
+      - name: Unit and render tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build APKs
+        run: ./gradlew --no-daemon assembleDebug assembleRelease
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tvstudio-apk
+          path: |
+            tvstudio/app/build/outputs/apk/debug/app-debug.apk
+            tvstudio/app/build/outputs/apk/release/app-release.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tvstudio-screens
+          path: tvstudio/app/build/screens/
+          if-no-files-found: ignore
+
+      - name: Attach APK to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "tv-studio-${{ github.event.release.tag_name }}.apk"
+          gh release upload "${{ github.event.release.tag_name }}" "tv-studio-${{ github.event.release.tag_name }}.apk" --clobber -R "${{ github.repository }}"

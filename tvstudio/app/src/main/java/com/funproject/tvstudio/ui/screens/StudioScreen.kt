@@ -243,6 +243,11 @@ private fun TweakCard(vm: AppViewModel, r: TweakRow, routed: Boolean) {
                     if (routed) Text("via ${r.deviceName}", style = Type.caption.copy(color = Palette.Teal))
                     t.driver?.let { d -> if (d == "adb" || d == "smartthings") Text("over ${driverLabel(d)}", style = Type.caption) }
                 }
+                if (live && v?.fallback != null && v.fallback.type != "unsupported") {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, "Open this setting on the TV", tint = Palette.Muted,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { vm.runFallback(r) }.padding(8.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
                 if (v != null && live) StatusBadge(v.status)
             }
             if (t.def.hint.isNotBlank()) {
@@ -264,11 +269,6 @@ private fun TweakCard(vm: AppViewModel, r: TweakRow, routed: Boolean) {
             v?.sideEffects?.let { Spacer(Modifier.height(10.dp)); Text("⚠ $it", style = Type.body.copy(color = Palette.Amber)) }
             v?.conflict?.takeIf { t.availability == Availability.EXPERIMENTAL }?.let { Spacer(Modifier.height(6.dp)); Text("Sources disagree: $it", style = Type.caption) }
             r.error?.let { Spacer(Modifier.height(8.dp)); Text(it, style = Type.body.copy(color = Palette.Rose)) }
-            if (live && v?.fallback != null && v.fallback.type != "unsupported") {
-                Spacer(Modifier.height(8.dp))
-                Text("Open the setting on the TV instead", style = Type.caption.copy(color = Palette.Ember),
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { vm.runFallback(r) }.padding(vertical = 4.dp))
-            }
         }
     }
 }
@@ -283,7 +283,7 @@ private fun Control(spec: ValueSpec, r: TweakRow, enabled: Boolean, onSet: (Json
             val step = (spec.step ?: 1.0).toFloat()
             val cur = value?.doubleOrNull?.toFloat() ?: value?.content?.toFloatOrNull() ?: min
             val unit = spec.unit?.let { " $it" } ?: ""
-            TrackSlider(cur, min, max, step, enabled = enabled,
+            TrackSlider(cur, min, max, step, enabled = enabled, unknown = value == null,
                 format = { if (step >= 1f) "${it.roundToInt()}$unit" else "%.1f$unit".format(it) }) {
                 onSet(if (step >= 1f) JsonPrimitive(it.roundToInt()) else JsonPrimitive(it.toDouble()))
             }

@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "generated": "2026-12-14",
+ "generated": "build.py@0cbcf07e243b",
  "tweaks": [
   {
    "num": 1,
@@ -1528,7 +1528,7 @@
    ],
    "auth": "client-key",
    "pairing": "Accept the prompt on the TV",
-   "notes": "Picture writes use the settings service. webOS 9+ takes them directly; older firmware goes through a brief on-screen alert.",
+   "notes": "Picture writes use the settings service and apply to the current input and picture mode. webOS 9+ takes them directly; older firmware goes through a brief on-screen alert.",
    "research": "docs/research/tv-lg-webos.md",
    "tweaks": {
     "volume": [
@@ -1883,7 +1883,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -1920,7 +1919,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -1957,7 +1955,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -1994,7 +1991,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2031,7 +2027,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2068,7 +2063,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2105,7 +2099,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2142,7 +2135,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "DISPUTED",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2195,7 +2187,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "UNVERIFIED",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2247,7 +2238,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2304,7 +2294,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2360,7 +2349,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "UNVERIFIED",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2448,7 +2436,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "LIKELY",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",
@@ -2504,7 +2491,6 @@
       "auth": "client-key",
       "readBack": true,
       "status": "UNVERIFIED",
-      "sideEffects": "Applies to the current input and picture mode only.",
       "fallback": {
        "type": "deeplink",
        "uri": "lgapp:com.palm.app.settings?target=picture",

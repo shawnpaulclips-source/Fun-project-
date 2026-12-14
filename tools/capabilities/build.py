@@ -19,7 +19,7 @@ Run:  python3 tools/capabilities/build.py
 import json
 import os
 import sys
-from datetime import date
+import hashlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, "tvstudio", "app", "src", "main", "assets", "capabilities.json")
@@ -213,28 +213,28 @@ def lg_webos():
         "audio_description": [var("settings option/audioGuidance", s("audioGuidance", "option"), toggle("on", "off"), "DISPUTED",
                                   auth="client-key", read=True, sources=r, conflict="audioGuidance may be the screen reader, not the AD track")],
         "picture_mode": [var("settings picture/pictureMode (SSAP on webOS 9+, luna alert before)", s("pictureMode"), picture_modes,
-                             "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
-        "backlight": [var("settings picture/backlight", s("backlight"), rng(0, 100), "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
-        "contrast": [var("settings picture/contrast", s("contrast"), rng(0, 100), "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
-        "brightness": [var("settings picture/brightness", s("brightness"), rng(0, 100), "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
-        "sharpness": [var("settings picture/sharpness", s("sharpness"), rng(0, 50), "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
-        "color": [var("settings picture/color", s("color"), rng(0, 100), "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
-        "tint": [var("settings picture/tint", s("tint"), rng(-50, 50), "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
+                             "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
+        "backlight": [var("settings picture/backlight", s("backlight"), rng(0, 100), "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
+        "contrast": [var("settings picture/contrast", s("contrast"), rng(0, 100), "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
+        "brightness": [var("settings picture/brightness", s("brightness"), rng(0, 100), "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
+        "sharpness": [var("settings picture/sharpness", s("sharpness"), rng(0, 50), "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
+        "color": [var("settings picture/color", s("color"), rng(0, 100), "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
+        "tint": [var("settings picture/tint", s("tint"), rng(-50, 50), "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
         "color_temp": [var("settings picture/colorTemperature", s("colorTemperature"), rng(-50, 50), "DISPUTED", auth="client-key", read=True,
-                           side=side, fallback=pic, sources=r, conflict="Numeric key vs whiteBalanceColorTemperature enum on newer firmware")],
+                           fallback=pic, sources=r, conflict="Numeric key vs whiteBalanceColorTemperature enum on newer firmware")],
         "gamma": [var("settings picture/gamma", s("gamma"), enum(("low", "1.9"), ("medium", "2.2"), ("high1", "2.4"), ("high2", "BT.1886")),
-                      "UNVERIFIED", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
-        "local_dimming": [var("settings picture/localDimming", s("localDimming"), lvl, "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
+                      "UNVERIFIED", auth="client-key", read=True, fallback=pic, sources=r)],
+        "local_dimming": [var("settings picture/localDimming", s("localDimming"), lvl, "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
         "motion_smoothing": [var("settings picture/truMotionMode with current_app", s("truMotionMode", current=True),
                                  enum(("off", "Off"), ("cinemaClear", "Cinema Clear"), ("natural", "Natural"), ("smooth", "Smooth"), ("user", "User")),
-                                 "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
+                                 "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
         "noise_reduction": [var("settings picture/noiseReduction", s("noiseReduction"), enum(("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("auto", "Auto")),
-                                "UNVERIFIED", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
+                                "UNVERIFIED", auth="client-key", read=True, fallback=pic, sources=r)],
         "dynamic_tone_mapping": [var("settings picture/hdrDynamicToneMapping", s("hdrDynamicToneMapping"), toggle("on", "off"), "LIKELY",
                                      years=(2019, 2026), auth="client-key", read=True, side="Only has an effect on HDR content.", fallback=pic, sources=r)],
-        "dynamic_contrast": [var("settings picture/dynamicContrast", s("dynamicContrast"), lvl, "LIKELY", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
+        "dynamic_contrast": [var("settings picture/dynamicContrast", s("dynamicContrast"), lvl, "LIKELY", auth="client-key", read=True, fallback=pic, sources=r)],
         "color_gamut": [var("settings picture/colorGamut", s("colorGamut"), enum(("auto", "Auto"), ("extended", "Extended"), ("wide", "Wide"), ("srgb", "sRGB"), ("native", "Native")),
-                            "UNVERIFIED", auth="client-key", read=True, side=side, fallback=pic, sources=r)],
+                            "UNVERIFIED", auth="client-key", read=True, fallback=pic, sources=r)],
         "aspect_ratio": [var("settings picture/aspectRatio with current_app", s("aspectRatio", current=True),
                              enum(("16x9", "16:9"), ("just_scan", "Just Scan"), ("original", "Original"), ("4x3", "4:3"), ("zoom", "Zoom")),
                              "DISPUTED", auth="client-key", fallback=keys("ASPECT"), sources=r, conflict="Category and values not confirmed")],
@@ -563,7 +563,7 @@ def platforms():
         "Accept the prompt on the TV", "Picture and sound modes go through SmartThings; turn it on under Extra connections and paste a personal access token (they expire after 24 h).",
         "docs/research/tv-samsung-tizen.md", samsung_tizen())
     add("lg_webos", "tv", "LG (webOS)", ["lg_webos"], (2016, 2026), "client-key", "Accept the prompt on the TV",
-        "Picture writes use the settings service. webOS 9+ takes them directly; older firmware goes through a brief on-screen alert.",
+        "Picture writes use the settings service and apply to the current input and picture mode. webOS 9+ takes them directly; older firmware goes through a brief on-screen alert.",
         "docs/research/tv-lg-webos.md", lg_webos())
     add("google_tv", "tv", "Google TV", ["atv_remote", "adb"], (2020, 2026), "pairing code", "Enter the code shown on the TV",
         "Google TV has no picture API. ADB (Developer options › Network debugging) adds audio format and app management.",
@@ -641,7 +641,7 @@ def platforms():
 def main():
     data = {
         "schemaVersion": 1,
-        "generated": date.today().isoformat(),
+        "generated": "build.py@" + hashlib.sha256(open(os.path.abspath(__file__), "rb").read()).hexdigest()[:12],
         "tweaks": [{"num": n, "id": i, "group": g, "label": l, "hint": h} for n, i, g, l, h in TWEAKS],
         "platforms": platforms(),
     }
