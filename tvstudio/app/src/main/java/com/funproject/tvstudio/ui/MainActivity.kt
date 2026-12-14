@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -139,6 +140,12 @@ class MainActivity : ComponentActivity() {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent { TvStudioTheme { Root(vm, onStartCapture = ::startCapture, onPickApk = { apkPicker.launch("application/vnd.android.package-archive") }) } }
+    }
+
+    /** Coming back to the app: the TV may have slept or the Wi-Fi changed, so relink with saved credentials. */
+    override fun onStart() {
+        super.onStart()
+        vm.autoConnect()
     }
 
     private fun startCapture(req: CaptureRequest) {
@@ -278,19 +285,34 @@ private fun PairingHost(vm: AppViewModel) {
 @Composable
 private fun PairingDialog(vm: AppViewModel, c: DeviceController, p: PairingPrompt) {
     val scope = rememberCoroutineScope()
-    var input by remember(c, p) { mutableStateOf("") }
+    var input by remember(c) { mutableStateOf("") }
+    var busy by remember(c) { mutableStateOf(false) }
+    var error by remember(c) { mutableStateOf<String?>(null) }
     val needsInput = p.kind != PairingPrompt.Kind.ACCEPT_ON_TV
-    Dialog(onDismissRequest = { scope.launch { runCatching { c.disconnect() } } }) {
+    val full = input.isNotBlank() && (p.inputLength == null || input.length == p.inputLength)
+
+    fun submit() {
+        if (busy || !full) return
+        busy = true; error = null
+        scope.launch {
+            val err = vm.pair(c, input)
+            busy = false
+            if (err != null) { error = err; input = "" }
+        }
+    }
+
+    Dialog(onDismissRequest = { if (!busy) vm.dismissPairing(c) }) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
                 .background(Palette.Surface)
-                .border(1.dp, Palette.Ember.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
+                .border(1.dp, (if (error != null) Palette.Rose else Palette.Ember).copy(alpha = 0.5f), RoundedCornerShape(24.dp))
                 .padding(22.dp)
+                .animateContentSize()
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusDot(Palette.Ember, pulsing = true)
+                StatusDot(if (error != null) Palette.Rose else Palette.Ember, pulsing = error == null)
                 Spacer(Modifier.width(8.dp))
                 Text("${c.device.name} · ${driverLabel(c.driverId)}".uppercase(), style = Type.caption)
             }
@@ -308,15 +330,34 @@ private fun PairingDialog(vm: AppViewModel, c: DeviceController, p: PairingPromp
                     },
                     input,
                     if (p.kind == PairingPrompt.Kind.PIN && p.inputLength == 4) KeyboardType.NumberPassword else KeyboardType.Ascii,
-                ) { v -> input = if (p.kind == PairingPrompt.Kind.PIN) v.trim().uppercase().take(p.inputLength ?: 12) else v }
+                ) { v ->
+                    error = null
+                    input = if (p.kind == PairingPrompt.Kind.PIN) normalizeCode(v).take(p.inputLength ?: 12) else v
+                    // A fixed-length code is complete the moment the last character lands: send it.
+                    if (p.kind == PairingPrompt.Kind.PIN && p.inputLength != null && input.length == p.inputLength) submit()
+                }
+            }
+            androidx.compose.animation.AnimatedVisibility(error != null) {
+                Text(error ?: "", style = Type.body.copy(color = Palette.Rose), modifier = Modifier.padding(top = 10.dp))
+            }
+            if (busy) {
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), color = Palette.Ember, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Checking with the TV…", style = Type.body)
+                }
             }
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (needsInput) {
-                    PressButton("Pair", primary = true, enabled = input.isNotBlank() && (p.inputLength == null || input.length == p.inputLength)) { vm.pair(c, input) }
-                }
-                PressButton("Cancel") { scope.launch { runCatching { c.disconnect() } } }
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (needsInput) PressButton("Pair", primary = true, enabled = full && !busy) { submit() }
+                if (p.kind == PairingPrompt.Kind.PIN) PressButton("New code", enabled = !busy) { error = null; input = ""; vm.restartPairing(c) }
+                PressButton("Cancel", enabled = !busy) { vm.dismissPairing(c) }
             }
         }
     }
 }
+
+/** Codes are typed off a TV across the room: drop spaces and fix the usual O/0, I/1 slips. */
+private fun normalizeCode(v: String): String =
+    v.uppercase().filter { !it.isWhitespace() && it != '-' }.map { when (it) { 'O' -> '0'; 'I', 'L' -> '1'; else -> it } }.joinToString("")

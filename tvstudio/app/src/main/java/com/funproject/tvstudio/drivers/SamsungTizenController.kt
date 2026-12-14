@@ -15,6 +15,8 @@ import com.funproject.tvstudio.core.Net.send
 import com.funproject.tvstudio.core.SecureStore
 import com.funproject.tvstudio.device.DeviceRecord
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -52,11 +54,17 @@ class SamsungTizenController(device: DeviceRecord, store: SecureStore) : BaseCon
         val url = "wss://${device.host}:8002/api/v2/channels/samsung.remote.control?name=$name" + (token?.let { "&token=$it" } ?: "")
         val ready = CompletableDeferred<Unit>()
         val client = Net.tofu(store, "${device.id}:8002")
+        ws?.cancel(); ws = null
         ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (token == null) _state.value = LinkState.NeedsPairing(
-                    PairingPrompt(PairingPrompt.Kind.ACCEPT_ON_TV, "Allow on your TV", "Choose Allow on the TV to let TV Studio control it.")
-                )
+                // A valid token answers ms.channel.connect at once. No answer means the TV is showing
+                // its Allow prompt (first pairing, or it dropped our token after a reset/update).
+                promptJob = scope.launch {
+                    delay(if (token == null) 0 else 1_500)
+                    if (!ready.isCompleted) _state.value = LinkState.NeedsPairing(
+                        PairingPrompt(PairingPrompt.Kind.ACCEPT_ON_TV, "Allow on your TV", "Choose Allow on the TV to let TV Studio control it.")
+                    )
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -66,7 +74,10 @@ class SamsungTizenController(device: DeviceRecord, store: SecureStore) : BaseCon
                         (o["data"] as? JsonObject)?.str("token")?.let { saveCred("token", it) }
                         ready.complete(Unit)
                     }
-                    "ms.channel.unauthorized" -> ready.completeExceptionally(IOException("The TV denied access. Allow TV Studio under Settings › General › External Device Manager › Device Connection Manager."))
+                    "ms.channel.unauthorized" -> {
+                        clearCreds()
+                        ready.completeExceptionally(IOException("The TV denied access. Allow TV Studio under Settings › General › External Device Manager › Device Connection Manager."))
+                    }
                     "ms.channel.timeOut" -> ready.completeExceptionally(IOException("Nobody answered the prompt on the TV"))
                     "ed.installedApp.get" -> {
                         val data = (o["data"] as? JsonObject)?.get("data") as? JsonArray
@@ -77,12 +88,22 @@ class SamsungTizenController(device: DeviceRecord, store: SecureStore) : BaseCon
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 ready.completeExceptionally(t)
-                if (_state.value == LinkState.Connected) _state.value = LinkState.Failed("Connection lost: ${t.message}")
+                dropped(webSocket, "Connection lost: ${t.message ?: "socket error"}")
             }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                ready.completeExceptionally(IOException("The TV closed the connection"))
+                dropped(webSocket, "The TV closed the connection")
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(webSocket, "The TV closed the connection")
         })
         try {
             withTimeout(45_000) { ready.await() }
+            promptJob?.cancel()
         } catch (t: Throwable) {
+            promptJob?.cancel()
             ws?.cancel(); ws = null
             _state.value = LinkState.Failed(t.message ?: "Could not connect on port 8002")
             throw t
@@ -92,7 +113,17 @@ class SamsungTizenController(device: DeviceRecord, store: SecureStore) : BaseCon
         runCatching { refreshVolume() }
     }
 
-    override suspend fun disconnect() { ws?.close(1000, null); ws = null; _state.value = LinkState.Idle }
+    override suspend fun disconnect() { val w = ws; ws = null; w?.close(1000, null); _state.value = LinkState.Idle }
+
+    private var promptJob: kotlinx.coroutines.Job? = null
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+
+    /** Socket gone: forget it so the next command reconnects with the saved token. */
+    private fun dropped(w: WebSocket, why: String) {
+        if (ws !== w) return
+        ws = null
+        if (_state.value == LinkState.Connected) _state.value = LinkState.Failed(why)
+    }
 
     private fun emit(obj: JsonObject) {
         val s = ws ?: throw IOException("Not connected")

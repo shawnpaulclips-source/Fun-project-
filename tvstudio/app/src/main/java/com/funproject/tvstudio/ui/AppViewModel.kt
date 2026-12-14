@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -156,7 +157,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         CallGuard.sync(app)
         viewModelScope.launch {
-            selected.collect { d -> if (d != null) { loadStudio(); } }
+            selected.map { it?.id }.distinctUntilChanged().collect { if (it != null) { loadStudio(); autoConnect() } }
         }
     }
 
@@ -219,20 +220,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun forget(d: DeviceRecord) = act("Forgot ${d.name}") { hub.forget(d) }
 
-    fun connect(d: DeviceRecord) = viewModelScope.launch {
-        hub.all(d).forEach { c ->
-            if (c.state.value is LinkState.Connected) return@forEach
+    /** Transports whose pairing prompt was cancelled this session; auto-connect leaves them alone. */
+    private val dismissed = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** Explicit Connect/Retry: also restarts a pairing that was cancelled. */
+    fun connect(d: DeviceRecord) = viewModelScope.launch { link(d, quiet = false, force = true) }
+
+    /** Reconnect the selected TV (and its soundbar) with saved credentials; called on launch and resume. */
+    fun autoConnect() {
+        val d = selected.value ?: return
+        viewModelScope.launch { link(d, quiet = true, force = false) }
+    }
+
+    private suspend fun link(d: DeviceRecord, quiet: Boolean, force: Boolean) {
+        val before = hub.all(d).count { it.state.value == LinkState.Connected }
+        for (c in hub.all(d)) {
+            val key = "${d.id}/${c.driverId}"
+            if (force) dismissed.remove(key)
+            if (key in dismissed || c.state.value == LinkState.Connected || c.state.value == LinkState.Connecting || c.state.value is LinkState.NeedsPairing) continue
             try {
-                c.connect()
-                if (c.state.value == LinkState.Connected) learnFromInfo(d, c)
+                hub.ensure(c)
+                learnFromInfo(d, c)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) {
-                if (c.state.value !is LinkState.NeedsPairing) toast("${d.name}: ${friendly(e)}", true)
+                if (!quiet && c.state.value !is LinkState.NeedsPairing) toast("${d.name}: ${friendly(e)}", true)
             }
         }
         d.linkedAudioId?.let { id -> devices.value.firstOrNull { it.id == id } }?.let { a ->
-            hub.all(a).forEach { c -> if (c.state.value !is LinkState.Connected) runCatching { c.connect() } }
+            hub.all(a).forEach { c ->
+                if ("${a.id}/${c.driverId}" in dismissed || c.state.value == LinkState.Connected || c.state.value is LinkState.NeedsPairing) return@forEach
+                runCatching { hub.ensure(c) }
+            }
         }
-        if (selected.value?.id == d.id) loadStudio()
+        val after = hub.all(d).count { it.state.value == LinkState.Connected }
+        if (selected.value?.id == d.id && (after != before || !quiet)) loadStudio()
+    }
+
+    /** Cancel on the pairing dialog: drop that transport and don't nag again until Connect is pressed. */
+    fun dismissPairing(c: DeviceController) = viewModelScope.launch {
+        dismissed.add("${c.device.id}/${c.driverId}")
+        runCatching { c.disconnect() }
+    }
+
+    /** Ask the TV for a fresh code / prompt (the old one expired or was mistyped too often). */
+    fun restartPairing(c: DeviceController) = viewModelScope.launch {
+        runCatching { c.disconnect() }
+        try { c.connect() } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) { if (c.state.value !is LinkState.NeedsPairing) toast("${c.device.name}: ${friendly(e)}", true) }
     }
 
     private suspend fun learnFromInfo(d: DeviceRecord, c: DeviceController) {
@@ -245,7 +279,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (updated != cur) tv.devices.upsert(updated)
     }
 
-    fun pair(c: DeviceController, input: String) = act { c.submitPairing(input) ; selected.value?.let { if (it.id == c.device.id) loadStudio() } }
+    /** Submit a pairing code. Returns an error to show inside the dialog, or null on success. */
+    suspend fun pair(c: DeviceController, input: String): String? = try {
+        c.submitPairing(input)
+        dismissed.remove("${c.device.id}/${c.driverId}")
+        if (c.state.value == LinkState.Connected) {
+            learnFromInfo(c.device, c)
+            toast("Paired with ${c.device.name}")
+            selected.value?.let { if (it.id == c.device.id) loadStudio() }
+        }
+        null
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e
+    } catch (e: Exception) { friendly(e) }
 
     fun controllers(d: DeviceRecord): List<DeviceController> = hub.all(d)
 
@@ -286,18 +331,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val target = if (volumeKey && _volumeTarget.value == "audio") linkedAudio(d) ?: d else d
         if (k == RemoteKey.POWER_ON && d.mac != null) WakeOnLan.wake(d.mac, tv.discovery.broadcastAddress())
         val c = hub.forKey(target, k) ?: throw UnsupportedOp("${target.name} has no ${k.label} over the network")
-        c.sendKey(k)
+        hub.withLink(c) { it.sendKey(k) }
     }
 
     fun text(s: String) = act {
         val d = selected.value ?: return@act
-        val c = hub.all(d).firstOrNull { it.supportsText && it.state.value == LinkState.Connected } ?: throw UnsupportedOp("Text input isn't available on ${d.name}")
-        c.sendText(s)
+        val c = hub.all(d).firstOrNull { it.supportsText && it.state.value == LinkState.Connected }
+            ?: hub.all(d).firstOrNull { it.supportsText } ?: throw UnsupportedOp("Text input isn't available on ${d.name}")
+        hub.withLink(c) { it.sendText(s) }
     }
 
     fun setVolume(level: Int) = act {
         val d = selected.value ?: return@act
-        (volumeController(d, _volumeTarget.value) ?: throw UnsupportedOp("No volume control")).setVolume(level)
+        hub.withLink(volumeController(d, _volumeTarget.value) ?: throw UnsupportedOp("No volume control")) { it.setVolume(level) }
     }
 
     // ---------------- apps ----------------
@@ -308,8 +354,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val c = hub.all(d).firstOrNull { it.supportsApps && it.state.value == LinkState.Connected && it.driverId == "adb" }
                 ?: hub.all(d).firstOrNull { it.supportsApps && it.state.value == LinkState.Connected }
-                ?: throw UnsupportedOp("Connect ${d.name} to list its apps")
-            _apps.value = c.apps()
+                ?: hub.all(d).firstOrNull { it.supportsApps }
+                ?: throw UnsupportedOp("${d.name} can't list its apps over the network")
+            _apps.value = hub.withLink(c) { it.apps() }
         } catch (e: Exception) { _apps.value = emptyList(); toast(friendly(e), true) }
         finally { _appsBusy.value = false }
     }
@@ -317,8 +364,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun launch(a: TvApp) = act {
         val d = selected.value ?: return@act
         val c = hub.all(d).firstOrNull { it.supportsApps && it.state.value == LinkState.Connected && it.driverId == "adb" && a.extra["link"] == null }
-            ?: hub.all(d).firstOrNull { it.supportsApps && it.state.value == LinkState.Connected } ?: throw UnsupportedOp("Not connected")
-        c.launchApp(a)
+            ?: hub.all(d).firstOrNull { it.supportsApps && it.state.value == LinkState.Connected }
+            ?: hub.all(d).firstOrNull { it.supportsApps } ?: throw UnsupportedOp("${d.name} can't open apps over the network")
+        hub.withLink(c) { it.launchApp(a) }
     }
 
     fun storeHint(d: DeviceRecord) = installer.hint(d)

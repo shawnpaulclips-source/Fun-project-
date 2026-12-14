@@ -25,6 +25,8 @@ import com.funproject.tvstudio.drivers.SonyBraviaController
 import com.funproject.tvstudio.drivers.VizioController
 import com.funproject.tvstudio.drivers.YamahaController
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 
@@ -88,6 +90,45 @@ class Hub(
         devices.remove(d.id)
     }
 
+    private val linkLocks = ConcurrentHashMap<String, Mutex>()
+
+    /**
+     * Make sure [c] is connected, reconnecting with its saved credentials if the link dropped.
+     * Concurrent callers (a held volume key) share one reconnect. A transport waiting for a code
+     * or an on-screen Allow is never restarted from here: that would throw away the code on screen.
+     */
+    suspend fun ensure(c: DeviceController): DeviceController {
+        if (c.state.value == LinkState.Connected) return c
+        pairingGuard(c)
+        linkLocks.getOrPut("${c.device.id}/${c.driverId}") { Mutex() }.withLock {
+            if (c.state.value == LinkState.Connected) return c
+            pairingGuard(c)
+            c.connect()
+        }
+        pairingGuard(c)
+        if (c.state.value != LinkState.Connected) throw java.io.IOException((c.state.value as? LinkState.Failed)?.message ?: "${c.device.name} isn't answering")
+        return c
+    }
+
+    private fun pairingGuard(c: DeviceController) {
+        if (c.state.value is LinkState.NeedsPairing) throw UnsupportedOp("Finish pairing ${c.device.name} first: enter the code or press Allow on the TV")
+    }
+
+    /**
+     * Run [block] on a live link. If it fails because the socket went stale (TV slept, Wi-Fi
+     * roamed), drop the link, reconnect once with the saved credentials and try again.
+     */
+    suspend fun <T> withLink(c: DeviceController, block: suspend (DeviceController) -> T): T {
+        ensure(c)
+        return try {
+            block(c)
+        } catch (e: Exception) {
+            if (!isLinkLoss(e, c)) throw e
+            runCatching { c.disconnect() }
+            block(ensure(c))
+        }
+    }
+
     fun forKey(d: DeviceRecord, key: RemoteKey): DeviceController? =
         all(d).firstOrNull { key in it.supportedKeys && it.state.value == LinkState.Connected }
             ?: all(d).firstOrNull { key in it.supportedKeys }
@@ -104,11 +145,11 @@ class Hub(
         when (fb.type) {
             "keyseq" -> fb.keys.forEach { name ->
                 val key = RemoteKey.parse(name) ?: return@forEach
-                (forKey(d, key) ?: throw UnsupportedOp("No transport can send ${key.label}")).sendKey(key)
+                withLink(forKey(d, key) ?: throw UnsupportedOp("No transport can send ${key.label}")) { it.sendKey(key) }
                 delay(380)
             }
-            "deeplink" -> (all(d).firstOrNull { it.state.value == LinkState.Connected } ?: primary(d)
-                ?: throw UnsupportedOp("Not connected")).openUri(fb.uri!!)
+            "deeplink" -> withLink(all(d).firstOrNull { it.state.value == LinkState.Connected } ?: primary(d)
+                ?: throw UnsupportedOp("Not connected")) { it.openUri(fb.uri!!) }
             else -> throw UnsupportedOp(fb.note ?: "Not supported on this TV")
         }
     }
@@ -123,7 +164,23 @@ class Hub(
     suspend fun writeTweak(d: DeviceRecord, t: ResolvedTweak, v: JsonPrimitive) {
         val b = t.variant?.binding ?: throw UnsupportedOp("${t.def.label} has no network control on this device")
         val c = forTweak(d, t) ?: throw UnsupportedOp("Enable the ${t.driver} connection for this device first")
-        if (c.state.value != LinkState.Connected) throw UnsupportedOp("${c.driverId} is not connected")
-        c.write(b, v)
+        withLink(c) { it.write(b, v) }
+    }
+
+    companion object {
+        /** Errors that mean the connection itself is gone, as opposed to the TV refusing a request. */
+        fun isLinkLoss(e: Throwable, c: DeviceController? = null): Boolean {
+            if (e is UnsupportedOp || e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) return false
+            if (c != null && c.state.value != LinkState.Connected) return true
+            var t: Throwable? = e
+            while (t != null) {
+                if (t is java.net.SocketException || t is java.io.EOFException || t is javax.net.ssl.SSLException ||
+                    t is java.net.SocketTimeoutException || t is kotlinx.coroutines.TimeoutCancellationException) return true
+                val m = t.message ?: ""
+                if (listOf("Not connected", "Socket closed", "not connected", "Broken pipe", "Connection reset", "closed").any { m.contains(it) }) return true
+                t = t.cause
+            }
+            return false
+        }
     }
 }

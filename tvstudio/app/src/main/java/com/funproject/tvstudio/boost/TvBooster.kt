@@ -40,9 +40,11 @@ class TvBooster(private val context: Context, private val hub: Hub) {
 
     fun adbEnabled(d: DeviceRecord): Boolean = "adb" in hub.activeDrivers(d)
 
-    private fun adb(d: DeviceRecord): AdbController =
-        hub.all(d).firstOrNull { it.driverId == "adb" && it.state.value == LinkState.Connected } as? AdbController
-            ?: throw UnsupportedOp("Connect the TV's ADB connection first")
+    private suspend fun adb(d: DeviceRecord): AdbController {
+        val c = hub.all(d).firstOrNull { it.driverId == "adb" } as? AdbController
+            ?: throw UnsupportedOp("Turn on network debugging for ${d.name} first")
+        return hub.ensure(c) as AdbController
+    }
 
     suspend fun set(d: DeviceRecord, percent: Int, onStage: (String) -> Unit = {}): BoostStatus {
         val adb = adb(d)

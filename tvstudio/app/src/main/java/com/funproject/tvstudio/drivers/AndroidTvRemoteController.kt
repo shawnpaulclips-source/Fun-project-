@@ -6,6 +6,7 @@ import com.funproject.tvstudio.control.LinkState
 import com.funproject.tvstudio.control.PairingPrompt
 import com.funproject.tvstudio.control.RemoteKey
 import com.funproject.tvstudio.control.TvApp
+import com.funproject.tvstudio.control.UnsupportedOp
 import com.funproject.tvstudio.control.VolumeState
 import com.funproject.tvstudio.control.op
 import com.funproject.tvstudio.control.str
@@ -67,6 +68,8 @@ class AndroidTvRemoteController(device: DeviceRecord, store: SecureStore) : Base
     private var pairSocket: SSLSocket? = null
     private var pairTrust: TofuTrustManager? = null
     private val writeLock = Any()
+    private var watchdog: Job? = null
+    @Volatile private var lastRx = 0L
 
     @Volatile var isOn: Boolean? = null
         private set
@@ -108,21 +111,55 @@ class AndroidTvRemoteController(device: DeviceRecord, store: SecureStore) : Base
 
     override suspend fun connect() {
         _state.value = LinkState.Connecting
-        if (store.get("cred:${device.id}:atv_remote:paired") == null) { startPairing(); return }
+        closeLinks()
         try {
-            withContext(Dispatchers.IO) { startRemote() }
-        } catch (e: Exception) {
-            // A rejected certificate during the handshake means the TV forgot us.
-            if (e is javax.net.ssl.SSLException && e !is javax.net.ssl.SSLPeerUnverifiedException) {
-                clearCreds(); startPairing(); return
+            if (cred("paired") == null) { startPairing(); return }
+            try {
+                withContext(Dispatchers.IO) { startRemote() }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+                closeLinks()
+                // TV off or unreachable: keep the pairing and report it. Anything else (handshake refused,
+                // socket closed straight after TLS, no answer to configure) means the TV no longer knows
+                // our certificate, typically after a reset or update: pair again with a fresh code.
+                if (unreachable(e)) throw e
+                clearCreds()
+                startPairing()
             }
-            _state.value = LinkState.Failed(e.message ?: "Android TV remote service not reachable on 6466")
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) { _state.value = LinkState.Idle; throw e }
+            if (_state.value !is LinkState.NeedsPairing) _state.value = LinkState.Failed(
+                if (unreachable(e)) "${device.name} isn't answering on the remote port (6466). Is it switched on and on this Wi-Fi?"
+                else e.message ?: "Android TV remote service refused the connection"
+            )
             throw e
         }
     }
 
+    private fun unreachable(e: Throwable): Boolean {
+        var t: Throwable? = e
+        while (t != null) {
+            if (t is java.net.ConnectException || t is java.net.NoRouteToHostException || t is java.net.UnknownHostException ||
+                t is kotlinx.coroutines.TimeoutCancellationException ||
+                (t is java.net.SocketTimeoutException && t.message?.contains("connect", true) == true)) return true
+            t = t.cause
+        }
+        return false
+    }
+
+    private fun closeLinks() {
+        reader?.cancel(); reader = null
+        watchdog?.cancel(); watchdog = null
+        runCatching { socket?.close() }; socket = null; out = null
+        runCatching { pairSocket?.close() }; pairSocket = null
+    }
+
     private suspend fun startPairing() = withContext(Dispatchers.IO) {
+        // The code typed on the phone proves the TV's key (it's hashed into the secret), so a new
+        // pairing may replace whatever certificate was pinned before.
+        store.remove("pin:${device.id}:atv")
         val (s, tm) = open(6467)
+        s.soTimeout = 10_000
         pairSocket = s; pairTrust = tm
         val o = s.outputStream; val i = s.inputStream
         sendPolo(o) { message(10) { string(1, "atvremote"); string(2, "TV Studio") } }
@@ -146,9 +183,10 @@ class AndroidTvRemoteController(device: DeviceRecord, store: SecureStore) : Base
 
     override suspend fun submitPairing(input: String) = withContext(Dispatchers.IO) {
         val code = input.trim().uppercase()
-        require(code.length == 6 && code.all { it.isDigit() || it in 'A'..'F' }) { "The code is 6 characters, 0-9 and A-F" }
-        val s = pairSocket ?: throw IOException("Pairing session expired, try again")
-        val serverCert = pairTrust?.lastLeaf ?: throw IOException("No server certificate")
+        if (code.length != 6 || !code.all { it.isDigit() || it in 'A'..'F' }) throw UnsupportedOp("The code is 6 characters, using only 0-9 and A-F")
+        val s = pairSocket?.takeIf { !it.isClosed }
+        if (s == null) { startPairing(); throw UnsupportedOp("That code expired. The TV is showing a new one now.") }
+        val serverCert = pairTrust?.lastLeaf ?: run { startPairing(); throw UnsupportedOp("Pairing restarted. Enter the new code on the TV.") }
         val (_, clientCert) = identity()
         val c = clientCert.publicKey as RSAPublicKey
         val sv = serverCert.publicKey as RSAPublicKey
@@ -157,13 +195,25 @@ class AndroidTvRemoteController(device: DeviceRecord, store: SecureStore) : Base
         md.update(unsigned(sv.modulus)); md.update(unsigned(sv.publicExponent))
         md.update(code.substring(2).hexToBytes())
         val hash = md.digest()
-        if ((hash[0].toInt() and 0xFF) != code.substring(0, 2).toInt(16)) throw IOException("That code doesn't match the TV")
-        sendPolo(s.outputStream) { message(40) { bytes(1, hash) } }
-        expectPolo(s.inputStream, 41)
+        if ((hash[0].toInt() and 0xFF) != code.substring(0, 2).toInt(16)) throw UnsupportedOp("That code doesn't match what the TV shows. Check each character and try again.")
+        try {
+            s.soTimeout = 10_000
+            sendPolo(s.outputStream) { message(40) { bytes(1, hash) } }
+            expectPolo(s.inputStream, 41)
+        } catch (e: Exception) {
+            // The TV drops the pairing session on timeout or after a rejected secret: get a fresh code up.
+            runCatching { s.close() }; pairSocket = null
+            startPairing()
+            throw UnsupportedOp("The TV didn't accept that code (${e.message ?: "session closed"}). A new code is on the TV now.")
+        }
         runCatching { s.close() }
         pairSocket = null
         saveCred("paired", "1")
-        startRemote()
+        _state.value = LinkState.Connecting
+        try { startRemote() } catch (e: Exception) {
+            _state.value = LinkState.Failed("Paired, but the remote connection failed: ${e.message}")
+            throw e
+        }
     }
 
     private fun unsigned(b: BigInteger): ByteArray {
@@ -191,20 +241,39 @@ class AndroidTvRemoteController(device: DeviceRecord, store: SecureStore) : Base
         socket = s; out = s.outputStream
         val started = CompletableDeferred<Unit>()
         reader?.cancel()
+        lastRx = System.currentTimeMillis()
         reader = scope.launch {
             try {
                 val inp = s.inputStream
                 while (true) {
                     val m = ProtoMessage.parse(ProtoWriter.readFrame(inp))
+                    lastRx = System.currentTimeMillis()
                     handle(m, started)
                 }
             } catch (e: Exception) {
                 if (!started.isCompleted) started.completeExceptionally(e)
-                if (_state.value == LinkState.Connected) _state.value = LinkState.Failed("Connection lost: ${e.message}")
+                lost(s, "Connection lost: ${e.message ?: "closed by the TV"}")
             }
         }
         withTimeout(8_000) { started.await() }
         _state.value = LinkState.Connected
+        // The TV pings every few seconds. Silence means it slept or left the network without closing
+        // the socket; mark the link lost so the next key press reconnects instead of writing into the void.
+        watchdog?.cancel()
+        watchdog = scope.launch {
+            while (true) {
+                delay(5_000)
+                if (socket !== s) break
+                if (System.currentTimeMillis() - lastRx > SILENCE_MS) { lost(s, "The TV stopped answering"); break }
+            }
+        }
+    }
+
+    private fun lost(s: SSLSocket, why: String) {
+        if (socket !== s) return
+        runCatching { s.close() }
+        socket = null; out = null
+        if (_state.value == LinkState.Connected || _state.value == LinkState.Connecting) _state.value = LinkState.Failed(why)
     }
 
     private fun handle(m: ProtoMessage, started: CompletableDeferred<Unit>) {
@@ -226,13 +295,17 @@ class AndroidTvRemoteController(device: DeviceRecord, store: SecureStore) : Base
 
     private fun send(body: ProtoWriter.() -> Unit) {
         val o = out ?: throw IOException("Not connected")
-        synchronized(writeLock) { ProtoWriter.frame(o, ProtoWriter().apply(body).toByteArray()) }
+        val s = socket
+        try {
+            synchronized(writeLock) { ProtoWriter.frame(o, ProtoWriter().apply(body).toByteArray()) }
+        } catch (e: IOException) {
+            s?.let { lost(it, "Connection lost: ${e.message}") }
+            throw e
+        }
     }
 
     override suspend fun disconnect() {
-        reader?.cancel(); reader = null
-        runCatching { socket?.close() }; socket = null; out = null
-        runCatching { pairSocket?.close() }; pairSocket = null
+        closeLinks()
         _state.value = LinkState.Idle
     }
 
@@ -303,6 +376,7 @@ class AndroidTvRemoteController(device: DeviceRecord, store: SecureStore) : Base
     companion object {
         /** PING | KEY | IME | POWER | VOLUME | APP_LINK, as the Google TV app announces. */
         const val FEATURES = 622L
+        const val SILENCE_MS = 20_000L
         private val KS_PASS = "atvremote".toCharArray()
 
         val KEYCODES = mapOf(

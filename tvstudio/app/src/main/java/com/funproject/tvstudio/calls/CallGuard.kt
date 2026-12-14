@@ -175,7 +175,7 @@ class CallGuardService : Service() {
         if (s.action == CallAction.OFF) return
         val d = target() ?: return note("No TV selected")
         val c = ready(d) ?: return note("Couldn't reach ${d.name}")
-        runCatching {
+        runCatching { TvStudioApp.of(this).hub.withLink(c) { c ->
             when (s.action) {
                 CallAction.MUTE -> {
                     c.refreshVolume()
@@ -202,7 +202,7 @@ class CallGuardService : Service() {
                 CallAction.OFF -> Unit
             }
             note("${s.action.label}: ${d.name}")
-        }.onFailure { note("${d.name}: ${it.message ?: "failed"}") }
+        } }.onFailure { note("${d.name}: ${it.message ?: "failed"}") }
     }
 
     private suspend fun end() {
@@ -210,7 +210,7 @@ class CallGuardService : Service() {
         saved = null
         if (!CallGuard.settings(this).restore) return
         val c = ready(sv.device) ?: return note("Couldn't reach ${sv.device.name} to restore")
-        runCatching {
+        runCatching { TvStudioApp.of(this).hub.withLink(c) { c ->
             when (sv.action) {
                 CallAction.MUTE -> if (sv.muted != true) c.setMute(false)
                 CallAction.LOWER -> when {
@@ -222,7 +222,7 @@ class CallGuardService : Service() {
                 CallAction.OFF -> Unit
             }
             note("Restored ${sv.device.name}")
-        }.onFailure { note("Restore failed: ${it.message}") }
+        } }.onFailure { note("Restore failed: ${it.message}") }
     }
 
     /** The device whose sound we touch: the linked soundbar when volume is routed there. */
@@ -240,7 +240,8 @@ class CallGuardService : Service() {
         val all = hub.all(d)
         all.firstOrNull { it.state.value == LinkState.Connected && it.volume.value != null }?.let { return it }
         for (c in all) {
-            if (c.state.value != LinkState.Connected) withTimeoutOrNull(6_000) { runCatching { c.connect() } }
+            if (c.state.value is LinkState.NeedsPairing) continue
+            if (c.state.value != LinkState.Connected) withTimeoutOrNull(6_000) { runCatching { hub.ensure(c) } }
             if (c.state.value == LinkState.Connected) return c
         }
         return null

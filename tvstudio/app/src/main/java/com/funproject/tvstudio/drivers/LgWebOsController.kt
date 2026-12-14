@@ -63,12 +63,14 @@ class LgWebOsController(device: DeviceRecord, store: SecureStore) : BaseControll
 
     override suspend fun connect() {
         _state.value = LinkState.Connecting
+        pointer?.cancel(); pointer = null
+        ws?.cancel(); ws = null
         registered = CompletableDeferred()
         val attempts = listOf("wss://${device.host}:3001" to true, "ws://${device.host}:3000" to false)
         var lastError: Throwable? = null
         for ((url, tls) in attempts) {
             try {
-                client = if (tls) Net.tofu(store, "${device.id}:3001") else Net.plain
+                client = if (tls) Net.tofu(store, "${device.id}:3001") else PINGING
                 openSocket(url)
                 val key = withTimeout(60_000) { registered.await() }
                 saveCred("client-key", key)
@@ -101,12 +103,16 @@ class LgWebOsController(device: DeviceRecord, store: SecureStore) : BaseControll
                 if (!registered.isCompleted) registered.completeExceptionally(t)
                 pending.values.forEach { it.completeExceptionally(t) }
                 pending.clear()
-                if (_state.value == LinkState.Connected) _state.value = LinkState.Failed("Connection lost: ${t.message}")
+                dropped(webSocket, "Connection lost: ${t.message ?: "socket error"}")
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (_state.value == LinkState.Connected) _state.value = LinkState.Idle
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                if (!registered.isCompleted) registered.completeExceptionally(IOException("The TV closed the connection"))
+                dropped(webSocket, "The TV closed the connection")
             }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(webSocket, "The TV closed the connection")
         })
         withTimeout(6_000) { opened.await() }
     }
@@ -165,8 +171,18 @@ class LgWebOsController(device: DeviceRecord, store: SecureStore) : BaseControll
 
     override suspend fun disconnect() {
         pointer?.close(1000, null); pointer = null
-        ws?.close(1000, null); ws = null
+        val w = ws; ws = null; w?.close(1000, null)
         _state.value = LinkState.Idle
+    }
+
+    /** Main socket gone: drop it and the pointer socket so the next command reconnects with the client key. */
+    private fun dropped(w: WebSocket, why: String) {
+        if (ws !== w) return
+        ws = null
+        pointer?.cancel(); pointer = null
+        pending.values.forEach { it.completeExceptionally(IOException(why)) }
+        pending.clear()
+        if (_state.value == LinkState.Connected) _state.value = LinkState.Failed(why)
     }
 
     // ---- remote ----
@@ -179,9 +195,10 @@ class LgWebOsController(device: DeviceRecord, store: SecureStore) : BaseControll
         val sock = client.newWebSocket(Request.Builder().url(path).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(webSocket) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                opened.completeExceptionally(t); pointer = null
+                opened.completeExceptionally(t); if (pointer === webSocket) pointer = null
             }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { pointer = null }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); if (pointer === webSocket) pointer = null }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (pointer === webSocket) pointer = null }
         })
         pointer = withTimeout(5_000) { opened.await() }
         return pointer ?: sock
@@ -357,6 +374,9 @@ class LgWebOsController(device: DeviceRecord, store: SecureStore) : BaseControll
     }
 
     companion object {
+        /** ws:// on 3000 with keep-alive pings, so a TV that drops off Wi-Fi is noticed within ~20 s. */
+        private val PINGING: OkHttpClient = Net.plain.newBuilder().pingInterval(20, java.util.concurrent.TimeUnit.SECONDS).build()
+
         val KEYMAP = mapOf(
             RemoteKey.UP to "UP", RemoteKey.DOWN to "DOWN", RemoteKey.LEFT to "LEFT", RemoteKey.RIGHT to "RIGHT",
             RemoteKey.OK to "ENTER", RemoteKey.BACK to "BACK", RemoteKey.HOME to "HOME", RemoteKey.MENU to "MENU",
